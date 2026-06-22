@@ -1,0 +1,256 @@
+const express = require('express');
+const http = require('http');
+const { Server } = require('socket.io');
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, {
+    cors: { origin: "*" }
+});
+
+const players = new Map();
+
+io.on('connection', (socket) => {
+    console.log('Yeni oyuncu bağlandı:', socket.id);
+
+    // Yeni oyuncu oluştur
+    players.set(socket.id, {
+        id: socket.id,
+        x: 0,
+        z: 0,
+        angle: 0,
+        speed: 0,
+        color: '#' + Math.floor(Math.random()*16777215).toString(16),
+        name: 'Oyuncu' + Math.floor(Math.random()*9999)
+    });
+
+    // Tüm oyuncuları herkese gönder
+    io.emit('allPlayers', Array.from(players.values()));
+
+    socket.on('update', (data) => {
+        const player = players.get(socket.id);
+        if (player) {
+            player.x = data.x;
+            player.z = data.z;
+            player.angle = data.angle;
+            player.speed = data.speed;
+            
+            // Herkese bu oyuncunun yeni pozisyonunu gönder
+            io.emit('playerUpdate', player);
+        }
+    });
+
+    socket.on('disconnect', () => {
+        console.log('Oyuncu ayrıldı:', socket.id);
+        players.delete(socket.id);
+        io.emit('playerDisconnected', socket.id);
+    });
+});
+
+server.listen(3000, () => {
+    console.log('🚀 Server çalışıyor → http://localhost:3000');
+});<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<title>Sonsuz Şehir - Online Multiplayer</title>
+<style>
+  html, body { margin:0; padding:0; overflow:hidden; background:#0a0a12; font-family:Arial; }
+  canvas { display:block; }
+  #hud, #speed, #title, #compass { position:absolute; color:#eafcff; background:rgba(10,14,24,0.6); border:1px solid rgba(120,200,255,0.3); padding:8px 14px; border-radius:8px; pointer-events:none; }
+  #hud { top:14px; left:14px; font-size:13px; }
+  #speed { bottom:18px; right:18px; font-size:28px; font-weight:600; }
+  #title { top:14px; right:14px; }
+  #players { position:absolute; top:70px; left:14px; background:rgba(10,14,24,0.7); padding:10px; border-radius:8px; max-height:300px; overflow-y:auto; font-size:13px; }
+  #joyZone { position:absolute; left:24px; bottom:24px; width:140px; height:140px; touch-action:none; z-index:100; }
+  #joyBase { position:absolute; inset:0; border-radius:50%; background:rgba(120,200,255,0.15); border:3px solid rgba(120,200,255,0.4); }
+  #joyStick { position:absolute; width:52px; height:52px; border-radius:50%; background:rgba(127,231,255,0.7); left:44px; top:44px; }
+</style>
+</head>
+<body>
+<div id="hud">W/↑ Gaz • S/↓ Fren • A/D Dön • F Bin/İn • C Kamera</div>
+<div id="title">🌍 Sonsuz Şehir - ONLINE</div>
+<div id="speed">0<span style="font-size:14px;display:block">KM/S</span></div>
+<div id="compass">Bağlanılıyor...</div>
+<div id="players"></div>
+
+<div id="joyZone">
+  <div id="joyBase"></div>
+  <div id="joyStick"></div>
+</div>
+
+<script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r134/three.min.js"></script>
+<script>
+// ====================== SOCKET & OYUN ======================
+const socket = io('http://localhost:3000'); // Online olunca linki değiştir
+
+let myId, myPlayer = {x:0, z:0, angle:0, speed:0};
+let otherPlayers = {};
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x88aadd);
+const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// Basit zemin
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(2000,2000),
+  new THREE.MeshStandardMaterial({color:0x3a5f2a})
+);
+ground.rotation.x = -Math.PI/2;
+scene.add(ground);
+
+const cars = new Map(); // id -> mesh
+
+function createCar(color) {
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(2, 0.8, 4.5),
+    new THREE.MeshStandardMaterial({color: color})
+  );
+  body.position.y = 0.6;
+  group.add(body);
+  return group;
+}
+
+// ====================== JOYSTICK ======================
+const joyZone = document.getElementById('joyZone');
+const joyStick = document.getElementById('joyStick');
+let joyActive = false, joyOriginX = 0, joyOriginY = 0;
+let input = {x:0, y:0};
+
+function joyStart(x,y) {
+  joyActive = true;
+  const rect = joyZone.getBoundingClientRect();
+  joyOriginX = rect.left + rect.width/2;
+  joyOriginY = rect.top + rect.height/2;
+}
+function joyMove(x,y) {
+  if (!joyActive) return;
+  let dx = x - joyOriginX;
+  let dy = y - joyOriginY;
+  const max = 50;
+  const dist = Math.min(Math.hypot(dx,dy), max);
+  const angle = Math.atan2(dy, dx);
+  dx = Math.cos(angle)*dist;
+  dy = Math.sin(angle)*dist;
+  joyStick.style.left = (44 + dx) + 'px';
+  joyStick.style.top = (44 + dy) + 'px';
+  input.x = dx / max;
+  input.y = dy / max;
+}
+function joyEnd() {
+  joyActive = false;
+  joyStick.style.left = '44px';
+  joyStick.style.top = '44px';
+  input.x = input.y = 0;
+}
+
+joyZone.addEventListener('touchstart', e=>{e.preventDefault(); const t=e.changedTouches[0]; joyStart(t.clientX,t.clientY); joyMove(t.clientX,t.clientY);});
+joyZone.addEventListener('touchmove', e=>{e.preventDefault(); const t=e.changedTouches[0]; if(t.identifier===0) joyMove(t.clientX,t.clientY);});
+joyZone.addEventListener('touchend', e=>{e.preventDefault(); joyEnd();});
+
+// ====================== SOCKET EVENTS ======================
+socket.on('connect', () => {
+  document.getElementById('compass').textContent = 'Bağlandı!';
+});
+
+socket.on('allPlayers', (list) => {
+  list.forEach(p => {
+    if (p.id === socket.id) {
+      myId = p.id;
+      myPlayer = p;
+    } else {
+      otherPlayers[p.id] = p;
+      if (!cars.has(p.id)) {
+        const car = createCar(p.color);
+        scene.add(car);
+        cars.set(p.id, car);
+      }
+    }
+  });
+});
+
+socket.on('playerUpdate', (p) => {
+  if (p.id === socket.id) return;
+  otherPlayers[p.id] = p;
+  if (!cars.has(p.id)) {
+    const car = createCar(p.color);
+    scene.add(car);
+    cars.set(p.id, car);
+  }
+  const car = cars.get(p.id);
+  if (car) {
+    car.position.set(p.x, 0.6, p.z);
+    car.rotation.y = p.angle;
+  }
+});
+
+socket.on('playerDisconnected', (id) => {
+  if (cars.has(id)) {
+    scene.remove(cars.get(id));
+    cars.delete(id);
+  }
+  delete otherPlayers[id];
+});
+
+// ====================== OYUN DÖNGÜSÜ ======================
+const clock = new THREE.Clock();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+
+  // Basit araç fiziği
+  const accel = 18;
+  myPlayer.speed += (input.y * -accel) * dt; // joystick Y ekseni ters
+  myPlayer.speed *= 0.92; // fren
+
+  if (Math.abs(myPlayer.speed) > 0.3) {
+    myPlayer.angle += input.x * dt * 2.2 * Math.sign(myPlayer.speed);
+  }
+
+  myPlayer.x += Math.sin(myPlayer.angle) * myPlayer.speed * dt * 8;
+  myPlayer.z += Math.cos(myPlayer.angle) * myPlayer.speed * dt * 8;
+
+  // Kendi arabamı güncelle
+  let myCar = cars.get(myId);
+  if (!myCar) {
+    myCar = createCar(0x00ff88);
+    scene.add(myCar);
+    cars.set(myId, myCar);
+  }
+  myCar.position.set(myPlayer.x, 0.6, myPlayer.z);
+  myCar.rotation.y = myPlayer.angle;
+
+  // Kamera
+  const camDist = 12;
+  camera.position.x = myPlayer.x - Math.sin(myPlayer.angle) * camDist;
+  camera.position.z = myPlayer.z - Math.cos(myPlayer.angle) * camDist;
+  camera.position.y = 8;
+  camera.lookAt(myPlayer.x, 2, myPlayer.z);
+
+  // Server'a gönder
+  socket.emit('update', {
+    x: myPlayer.x,
+    z: myPlayer.z,
+    angle: myPlayer.angle,
+    speed: myPlayer.speed
+  });
+
+  renderer.render(scene, camera);
+}
+
+animate();
+</script>
+</body>
+</html>
